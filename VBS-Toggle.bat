@@ -10,6 +10,7 @@ exit /b
 #PSSTART
 $dg="HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard"
 function Set-Reg($p,$n,$v){reg add $p /v $n /t REG_DWORD /d $v /f | Out-Null}
+function Ask($m){return ((Read-Host "$m (y/N)") -match '^[yY]')}
 function Dis{
 Set-Reg $dg EnableVirtualizationBasedSecurity 0
 Set-Reg $dg HyperVVirtualizationBasedSecurityOptout 1
@@ -81,8 +82,7 @@ if(-not $d){Write-Host "Couldn't find the boot disk." -ForegroundColor Red; retu
 try{$null=Confirm-SecureBootUEFI -ErrorAction Stop; "Firmware mode: UEFI"}catch{"Firmware mode: Legacy/CSM (or Secure Boot unsupported)"}
 if($d.PartitionStyle -eq "GPT"){Write-Host "Disk is GPT. Nothing to do." -ForegroundColor Green; return}
 Write-Host "Disk is MBR. Secure Boot needs GPT + UEFI." -ForegroundColor Yellow
-$a=Read-Host "Run mbr2gpt validation (read-only, changes nothing)? (y/N)"
-if($a -notmatch '^[yY]'){Write-Host "Skipped."; return}
+if(-not (Ask "Run mbr2gpt validation (read-only, changes nothing)?")){Write-Host "Skipped."; return}
 mbr2gpt /validate /allowFullOS
 if($LASTEXITCODE -ne 0){Write-Host "Validation failed. Not safe to convert." -ForegroundColor Red; return}
 Write-Host "Validation passed." -ForegroundColor Green
@@ -93,26 +93,71 @@ mbr2gpt /convert /allowFullOS
 if($LASTEXITCODE -eq 0){Write-Host "Converted. Use option 6 to enter firmware and switch to UEFI mode now." -ForegroundColor Yellow}else{Write-Host "Convert failed." -ForegroundColor Red}
 }else{Write-Host "Cancelled."}
 }
+function Banner{
+$h="?";$tp="?";$sb="?"
+try{$h=if((Get-CimInstance Win32_ComputerSystem).HypervisorPresent){"ON"}else{"OFF"}}catch{}
+try{$t=Get-Tpm -ErrorAction Stop; $tp=if($t.TpmPresent -and $t.TpmReady){"Ready"}elseif($t.TpmPresent){"Present, not ready"}else{"Not found"}}catch{$tp="Not found"}
+try{$sb=if(Confirm-SecureBootUEFI -ErrorAction Stop){"ON"}else{"OFF"}}catch{$sb="Unsupported (Legacy/CSM)"}
+Write-Host "  Current status:  Hypervisor: $h  |  TPM: $tp  |  Secure Boot: $sb" -ForegroundColor White
+}
+function Help{
+Write-Host ""
+Write-Host "===== HOW TO USE THIS TOOL =====" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "Recommended order:" -ForegroundColor Yellow
+Write-Host " 1. Pick 4. It shows TPM + Secure Boot status. Red = needs to be turned on in firmware."
+Write-Host " 2. If anything is red, pick 6. This reboots into your BIOS/UEFI setup."
+Write-Host "    Turn on TPM (Intel PTT / AMD fTPM / Security Device Support)."
+Write-Host "    Turn on Secure Boot (Boot or Security tab, OS type = Windows UEFI)."
+Write-Host "    Save and exit. Open this tool again and pick 4 to confirm."
+Write-Host " 3. If Secure Boot says UNSUPPORTED, pick 5 to check if your disk is GPT."
+Write-Host "    Secure Boot needs UEFI mode + a GPT disk. Nothing changes unless you confirm."
+Write-Host " 4. Pick 1 to disable VBS / hypervisor, then 7 to restart."
+Write-Host " 5. After the restart, open this tool and pick 3. It should say READY."
+Write-Host " 6. To undo everything, pick 2 and restart."
+Write-Host ""
+Write-Host "Good to know:" -ForegroundColor Yellow
+Write-Host " - TPM and Secure Boot can't be switched on from Windows. They live in firmware."
+Write-Host " - Option 1 turns off Memory Integrity, Credential Guard, Hyper-V, WSL2,"
+Write-Host "   Windows Sandbox, hibernation and Fast Startup. Docker Desktop (WSL2) will stop working."
+Write-Host " - Turning VBS off lowers Windows' built-in protections. Option 2 puts them back."
+Write-Host " - Always restart after 1 or 2. Nothing takes effect until you do."
+Write-Host " - Back up before converting a disk (option 5). A wrong firmware mode after"
+Write-Host "   converting means Windows won't boot until you fix it."
+Write-Host ""
+}
 $c=""
 while($c -ne "8"){
 Write-Host ""
 Write-Host "===== VBS / Hypervisor Toggle =====" -ForegroundColor Cyan
-Write-Host "1) Disable all"
-Write-Host "2) Enable all (restore)"
-Write-Host "3) Check VBS/hypervisor status (run after restart)"
-Write-Host "4) TPM / Secure Boot status + provision TPM"
-Write-Host "5) Check disk is GPT / boot mode (optional, can validate/convert MBR)"
-Write-Host "6) Reboot into UEFI firmware setup (to enable TPM / Secure Boot)"
-Write-Host "7) Restart now"
-Write-Host "8) Exit"
+Banner
+Write-Host ""
+Write-Host "1) Disable all" -ForegroundColor White
+Write-Host "   Turns off VBS, Memory Integrity, Credential Guard, Hyper-V. Needs restart." -ForegroundColor DarkGray
+Write-Host "2) Enable all (restore)" -ForegroundColor White
+Write-Host "   Turns the protections back on. Needs restart." -ForegroundColor DarkGray
+Write-Host "3) Check VBS/hypervisor status" -ForegroundColor White
+Write-Host "   Run after a restart. Green READY = hypervisor is off." -ForegroundColor DarkGray
+Write-Host "4) TPM / Secure Boot status" -ForegroundColor White
+Write-Host "   Shows both and tries to provision the TPM if it's off/not ready." -ForegroundColor DarkGray
+Write-Host "5) Check disk is GPT / boot mode (optional)" -ForegroundColor White
+Write-Host "   Only needed if Secure Boot is unsupported. Asks before doing anything." -ForegroundColor DarkGray
+Write-Host "6) Reboot into UEFI firmware setup" -ForegroundColor White
+Write-Host "   Where you actually switch TPM and Secure Boot on. Reboots in 3 seconds." -ForegroundColor DarkGray
+Write-Host "7) Restart now" -ForegroundColor White
+Write-Host "   Needed after 1 or 2 for changes to apply." -ForegroundColor DarkGray
+Write-Host "8) Exit" -ForegroundColor White
+Write-Host "H) Help - what order to do things in" -ForegroundColor Yellow
 $c=Read-Host "Select"
 switch($c){
-"1"{Dis;Write-Host "Disabled. Pick 7 to restart, then open this again and pick 3." -ForegroundColor Yellow}
-"2"{Ena;Write-Host "Re-enabled. Restart to apply." -ForegroundColor Yellow}
+"1"{if(Ask "Disable VBS/hypervisor and related features?"){Dis;Write-Host "Disabled. Pick 7 to restart, then open this again and pick 3." -ForegroundColor Yellow}else{Write-Host "Cancelled."}}
+"2"{if(Ask "Re-enable VBS/hypervisor?"){Ena;Write-Host "Re-enabled. Restart to apply." -ForegroundColor Yellow}else{Write-Host "Cancelled."}}
 "3"{Chk}
 "4"{TpmSb}
 "5"{DiskChk}
-"6"{Write-Host "Rebooting into UEFI setup..." -ForegroundColor Yellow; shutdown /r /fw /t 3}
-"7"{Restart-Computer -Force}
+"6"{if(Ask "Reboot into UEFI setup now? Save your work first."){Write-Host "Rebooting into UEFI setup..." -ForegroundColor Yellow; shutdown /r /fw /t 3}}
+"7"{if(Ask "Restart now? Save your work first."){Restart-Computer -Force}}
+"h"{Help}
+"?"{Help}
 }
 }
