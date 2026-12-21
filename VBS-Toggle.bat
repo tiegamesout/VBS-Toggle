@@ -1,234 +1,193 @@
-@echo off
-setlocal
-title VBS / Hypervisor Toggle
-set "SELF=%~f0"
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -FilePath $env:SELF -Verb RunAs"
-    exit /b
-)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -LiteralPath $env:SELF -Raw; $i=$t.IndexOf('#PS'+'START'); Invoke-Expression $t.Substring($i)"
-exit /b
-#PSSTART
-$ver="1.3.0"
-$dgp="SYSTEM\CurrentControlSet\Control\DeviceGuard"
-$lsap="SYSTEM\CurrentControlSet\Control\Lsa"
-$bk="$env:ProgramData\VBS-Toggle"
-$stateFile="$bk\state.json"
-$regTargets=@(
-@($dgp,"EnableVirtualizationBasedSecurity"),
-@($dgp,"HyperVVirtualizationBasedSecurityOptout"),
-@("$dgp\Scenarios\HypervisorEnforcedCodeIntegrity","Enabled"),
-@("$dgp\Scenarios\WindowsHello","Enabled"),
-@("$dgp\Scenarios\KeyGuard","Enabled"),
-@("$dgp\Scenarios\SystemGuard","Enabled"),
-@($lsap,"LsaCfgFlags")
-)
-$features="VirtualMachinePlatform","HypervisorPlatform","Microsoft-Hyper-V-All","Containers-DisposableClientVM"
+# VBS-Toggle
 
-function Set-Reg($p,$n,$v){reg add "HKLM\$p" /v $n /t REG_DWORD /d $v /f | Out-Null}
-function Remove-Reg($p,$n){reg delete "HKLM\$p" /v $n /f 2>&1 | Out-Null}
-function Get-RegVal($p,$n){try{(Get-ItemProperty -Path "HKLM:\$p" -Name $n -ErrorAction Stop).$n}catch{$null}}
-function Ask($m){return ((Read-Host "$m (y/N)") -match '^[yY]')}
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](#requirements)
+[![Version](https://img.shields.io/badge/version-1.3.0-informational.svg)](#changelog)
+[![Admin Required](https://img.shields.io/badge/privileges-Administrator-orange.svg)](#requirements)
 
-function Save-State{
-if(Test-Path -LiteralPath $stateFile){Write-Host "Existing backup found, keeping the original one." -ForegroundColor DarkGray; return}
-New-Item -ItemType Directory -Force -Path $bk | Out-Null
-$regs=@()
-foreach($r in $regTargets){$regs+=[pscustomobject]@{P=$r[0];N=$r[1];V=(Get-RegVal $r[0] $r[1])}}
-$feat=@()
-foreach($f in $features){
-$o=Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
-if($o -and $o.State -eq "Enabled"){$feat+=$f}
-}
-$hib=((Get-RegVal "SYSTEM\CurrentControlSet\Control\Power" "HibernateEnabled") -eq 1)
-[pscustomobject]@{Saved=(Get-Date).ToString("s");Regs=$regs;Features=$feat;Hibernate=$hib} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding UTF8
-$d="$bk\"+(Get-Date -Format "yyyyMMdd-HHmmss")
-New-Item -ItemType Directory -Force -Path $d | Out-Null
-reg export "HKLM\$dgp" "$d\DeviceGuard.reg" /y 2>&1 | Out-Null
-reg export "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" "$d\DeviceGuardPolicy.reg" /y 2>&1 | Out-Null
-bcdedit /export "$d\bcd.bak" 2>&1 | Out-Null
-Write-Host "Backup of your current settings saved to $d" -ForegroundColor Green
-}
+A lightweight, self-contained Windows batch + PowerShell utility that toggles **Virtualization-Based Security (VBS)** and the **Windows hypervisor** off and on—while also giving you quick diagnostics for **TPM**, **Secure Boot**, and **GPT/UEFI** boot readiness.
 
-function Dis{
-$lsa=Get-RegVal $lsap "LsaCfgFlags"
-if($lsa -eq 1){Write-Host "WARNING: Credential Guard looks UEFI-locked. Registry changes alone may not turn it off. See Microsoft's docs on disabling Credential Guard with UEFI lock." -ForegroundColor Red}
-Save-State
-Set-Reg $dgp EnableVirtualizationBasedSecurity 0
-Set-Reg $dgp HyperVVirtualizationBasedSecurityOptout 1
-foreach($s in "HypervisorEnforcedCodeIntegrity","WindowsHello","KeyGuard","SystemGuard"){Set-Reg "$dgp\Scenarios\$s" Enabled 0}
-Set-Reg $lsap LsaCfgFlags 0
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" /f 2>&1 | Out-Null
-bcdedit /set hypervisorlaunchtype off | Out-Null
-bcdedit /set vsmlaunchtype Off | Out-Null
-bcdedit /set "{current}" hypervisorlaunchtype off | Out-Null
-bcdedit /set "{default}" hypervisorlaunchtype off | Out-Null
-powercfg /h off
-foreach($f in $features){if(Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue){Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart | Out-Null}}
-}
+It runs from a single `.bat` file with a live status banner, confirms before making changes, and automatically snapshots your original settings so you can roll back cleanly at any time.
 
-function Ena{
-$s=$null
-if(Test-Path -LiteralPath $stateFile){try{$s=Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json}catch{$s=$null}}
-if($s){
-Write-Host "Restoring the settings saved before you ran Disable ($($s.Saved))..." -ForegroundColor Cyan
-foreach($r in $s.Regs){if($null -eq $r.V){Remove-Reg $r.P $r.N}else{Set-Reg $r.P $r.N $r.V}}
-foreach($f in $s.Features){Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -All | Out-Null}
-if($s.Hibernate){powercfg /h on}
-}else{
-Write-Host "No saved backup found, turning on Windows defaults instead..." -ForegroundColor Cyan
-Set-Reg $dgp EnableVirtualizationBasedSecurity 1
-Remove-Reg $dgp HyperVVirtualizationBasedSecurityOptout
-foreach($n in "HypervisorEnforcedCodeIntegrity","WindowsHello","KeyGuard"){Set-Reg "$dgp\Scenarios\$n" Enabled 1}
-Remove-Reg $lsap LsaCfgFlags
-powercfg /h on
-foreach($f in "VirtualMachinePlatform","HypervisorPlatform"){if(Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue){Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -All | Out-Null}}
-}
-bcdedit /set hypervisorlaunchtype auto | Out-Null
-bcdedit /set "{current}" hypervisorlaunchtype auto | Out-Null
-bcdedit /set "{default}" hypervisorlaunchtype auto | Out-Null
-bcdedit /deletevalue vsmlaunchtype 2>&1 | Out-Null
-if($s){Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue}
-}
+> **Security notice:** Disabling VBS lowers Windows' built-in virtualization protections (Memory Integrity, Credential Guard, System Guard, and related features). Only use this on a machine where you understand and accept that trade-off. You can restore your original settings anytime with **option 2**.
 
-function Chk{
-"Last boot: "+(Get-CimInstance Win32_OperatingSystem).LastBootUpTime
-"Now:       "+(Get-Date)
-$h=(Get-CimInstance Win32_ComputerSystem).HypervisorPresent
-$x=Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard
-"HypervisorPresent: $h"
-"VBS status: "+$x.VirtualizationBasedSecurityStatus
-"Services running: "+($x.SecurityServicesRunning -join ",")
-if(-not $h -and $x.VirtualizationBasedSecurityStatus -eq 0){
-Write-Host "READY - hypervisor is off" -ForegroundColor Green
-}else{
-Write-Host "NOT READY - hypervisor still loaded (restart needed or something else is forcing it)" -ForegroundColor Red
-Write-Host "Still on after a restart? Common causes: Credential Guard UEFI lock, Group Policy / Intune enforcing VBS, WSL2 / Docker / VMs re-enabling a hypervisor feature." -ForegroundColor Yellow
-}
-}
+---
 
-function TpmSb{
-Write-Host ""
-Write-Host "--- TPM ---" -ForegroundColor Cyan
-$t=Get-Tpm -ErrorAction SilentlyContinue
-if(-not $t -or -not $t.TpmPresent){
-Write-Host "TPM NOT PRESENT/VISIBLE - enable it in UEFI (Intel PTT / AMD fTPM / 'Security Device Support'). Use option 6." -ForegroundColor Red
-}else{
-"Present: $($t.TpmPresent)  Enabled: $($t.TpmEnabled)  Activated: $($t.TpmActivated)  Ready: $($t.TpmReady)  Owned: $($t.TpmOwned)"
-if(-not $t.TpmReady){
-Write-Host "TPM not ready, trying to provision..." -ForegroundColor Yellow
-try{Enable-TpmAutoProvisioning -ErrorAction Stop}catch{}
-try{Initialize-Tpm -ErrorAction Stop | Out-Null; Write-Host "Initialize-Tpm ran. Restart if it reports a reboot is required." -ForegroundColor Yellow}catch{Write-Host "Initialize-Tpm failed: $($_.Exception.Message)" -ForegroundColor Red}
-$t=Get-Tpm
-"Ready now: $($t.TpmReady)"
-}else{Write-Host "TPM OK" -ForegroundColor Green}
-$v=Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
-if($v){"Spec version: "+$v.SpecVersion}
-}
-Write-Host ""
-Write-Host "--- Secure Boot ---" -ForegroundColor Cyan
-try{
-if(Confirm-SecureBootUEFI -ErrorAction Stop){Write-Host "Secure Boot: ON" -ForegroundColor Green}
-else{Write-Host "Secure Boot: OFF - enable it in UEFI (Boot/Security > Secure Boot, OS type Windows UEFI). Use option 6." -ForegroundColor Red}
-}catch{
-Write-Host "Secure Boot: UNSUPPORTED - Legacy/CSM mode or no UEFI. Option 5 can check your disk (optional)." -ForegroundColor Red
-}
-}
+## Table of Contents
 
-function DiskChk{
-Write-Host ""
-Write-Host "--- Disk / Boot mode check (optional) ---" -ForegroundColor Cyan
-$d=Get-Disk | Where-Object IsBoot | Select-Object -First 1
-if(-not $d){Write-Host "Couldn't find the boot disk." -ForegroundColor Red; return}
-"Boot disk: Disk $($d.Number)  Partition style: $($d.PartitionStyle)"
-try{$null=Confirm-SecureBootUEFI -ErrorAction Stop; "Firmware mode: UEFI"}catch{"Firmware mode: Legacy/CSM (or Secure Boot unsupported)"}
-if($d.PartitionStyle -eq "GPT"){Write-Host "Disk is GPT. Nothing to do." -ForegroundColor Green; return}
-Write-Host "Disk is MBR. Secure Boot needs GPT + UEFI." -ForegroundColor Yellow
-if(-not (Ask "Run mbr2gpt validation (read-only, changes nothing)?")){Write-Host "Skipped."; return}
-mbr2gpt /validate /disk:$($d.Number) /allowFullOS
-if($LASTEXITCODE -ne 0){Write-Host "Validation failed. Not safe to convert." -ForegroundColor Red; return}
-Write-Host "Validation passed." -ForegroundColor Green
-Write-Host "CONVERTING MODIFIES YOUR DISK. Back up first. After converting you must switch firmware to UEFI mode or Windows won't boot." -ForegroundColor Red
-$b=Read-Host "Type CONVERT to proceed, anything else to cancel"
-if($b -ceq "CONVERT"){
-mbr2gpt /convert /disk:$($d.Number) /allowFullOS
-if($LASTEXITCODE -eq 0){Write-Host "Converted. Use option 6 to enter firmware and switch to UEFI mode now." -ForegroundColor Yellow}else{Write-Host "Convert failed." -ForegroundColor Red}
-}else{Write-Host "Cancelled."}
-}
+- [Menu overview](#menu-overview)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Recommended workflow](#recommended-workflow)
+- [What option 1 modifies](#what-option-1-modifies)
+- [Backups & restore behavior](#backups--restore-behavior)
+- [Important notes & side effects](#important-notes--side-effects)
+- [Troubleshooting](#troubleshooting)
+- [Changelog](#changelog)
+- [Disclaimer](#disclaimer)
 
-function Banner{
-$h="?";$tp="?";$sb="?"
-try{$h=if((Get-CimInstance Win32_ComputerSystem).HypervisorPresent){"ON"}else{"OFF"}}catch{}
-try{$t=Get-Tpm -ErrorAction Stop; $tp=if($t.TpmPresent -and $t.TpmReady){"Ready"}elseif($t.TpmPresent){"Present, not ready"}else{"Not found"}}catch{$tp="Not found"}
-try{$sb=if(Confirm-SecureBootUEFI -ErrorAction Stop){"ON"}else{"OFF"}}catch{$sb="Unsupported (Legacy/CSM)"}
-Write-Host "  Current status:  Hypervisor: $h  |  TPM: $tp  |  Secure Boot: $sb" -ForegroundColor White
-}
+---
 
-function Help{
-Write-Host ""
-Write-Host "===== HOW TO USE THIS TOOL =====" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "Recommended order:" -ForegroundColor Yellow
-Write-Host " 1. Pick 4. It shows TPM + Secure Boot status. Red = needs to be turned on in firmware."
-Write-Host " 2. If anything is red, pick 6. This reboots into your BIOS/UEFI setup."
-Write-Host "    Turn on TPM (Intel PTT / AMD fTPM / Security Device Support)."
-Write-Host "    Turn on Secure Boot (Boot or Security tab, OS type = Windows UEFI)."
-Write-Host "    Save and exit. Open this tool again and pick 4 to confirm."
-Write-Host " 3. If Secure Boot says UNSUPPORTED, pick 5 to check if your disk is GPT."
-Write-Host "    Secure Boot needs UEFI mode + a GPT disk. Nothing changes unless you confirm."
-Write-Host " 4. Pick 1 to disable VBS / hypervisor, then 7 to restart."
-Write-Host " 5. After the restart, open this tool and pick 3. It should say READY."
-Write-Host " 6. To undo everything, pick 2 and restart."
-Write-Host ""
-Write-Host "Good to know:" -ForegroundColor Yellow
-Write-Host " - TPM and Secure Boot can't be switched on from Windows. They live in firmware."
-Write-Host " - Option 1 saves your current settings to $bk first. Option 2 restores them."
-Write-Host " - Option 1 turns off Memory Integrity, Credential Guard, Hyper-V, WSL2,"
-Write-Host "   Windows Sandbox, hibernation and Fast Startup. Docker Desktop (WSL2) will stop working."
-Write-Host " - Turning VBS off lowers Windows' built-in protections."
-Write-Host " - Always restart after 1 or 2. Nothing takes effect until you do."
-Write-Host " - If your PC is managed by work/school (Group Policy / Intune), they may turn VBS back on."
-Write-Host " - Back up before converting a disk (option 5). A wrong firmware mode after"
-Write-Host "   converting means Windows won't boot until you fix it."
-Write-Host ""
-}
+## Menu overview
 
-$c=""
-while($c -ne "8"){
-Clear-Host
-Write-Host "===== VBS / Hypervisor Toggle v$ver =====" -ForegroundColor Cyan
-Banner
-Write-Host ""
-Write-Host "1) Disable all" -ForegroundColor White
-Write-Host "   Backs up your settings, then turns off VBS, Memory Integrity, Credential Guard, Hyper-V. Needs restart." -ForegroundColor DarkGray
-Write-Host "2) Restore protections" -ForegroundColor White
-Write-Host "   Puts back what option 1 changed (or Windows defaults if no backup). Needs restart." -ForegroundColor DarkGray
-Write-Host "3) Check VBS/hypervisor status" -ForegroundColor White
-Write-Host "   Run after a restart. Green READY = hypervisor is off." -ForegroundColor DarkGray
-Write-Host "4) TPM / Secure Boot status" -ForegroundColor White
-Write-Host "   Shows both and tries to provision the TPM if it's off/not ready." -ForegroundColor DarkGray
-Write-Host "5) Check disk is GPT / boot mode (optional)" -ForegroundColor White
-Write-Host "   Only needed if Secure Boot is unsupported. Asks before doing anything." -ForegroundColor DarkGray
-Write-Host "6) Reboot into UEFI firmware setup" -ForegroundColor White
-Write-Host "   Where you actually switch TPM and Secure Boot on. Reboots in 3 seconds." -ForegroundColor DarkGray
-Write-Host "7) Restart now" -ForegroundColor White
-Write-Host "   Needed after 1 or 2 for changes to apply." -ForegroundColor DarkGray
-Write-Host "8) Exit" -ForegroundColor White
-Write-Host "H) Help - what order to do things in" -ForegroundColor Yellow
-$c=Read-Host "Select"
-switch($c){
-"1"{if(Ask "Disable VBS/hypervisor and related features?"){Dis;Write-Host "Disabled. Pick 7 to restart, then open this again and pick 3." -ForegroundColor Yellow}else{Write-Host "Cancelled."}}
-"2"{if(Ask "Restore VBS/hypervisor protections?"){Ena;Write-Host "Restored. Restart to apply." -ForegroundColor Yellow}else{Write-Host "Cancelled."}}
-"3"{Chk}
-"4"{TpmSb}
-"5"{DiskChk}
-"6"{if(Ask "Reboot into UEFI setup now? Save your work first."){Write-Host "Rebooting into UEFI setup..." -ForegroundColor Yellow; shutdown /r /fw /t 3}}
-"7"{if(Ask "Restart now? Save your work first."){Restart-Computer -Force}}
-"8"{}
-"h"{Help}
-"?"{Help}
-default{Write-Host "Invalid choice." -ForegroundColor Red}
-}
-if($c -ne "8"){Read-Host "Press Enter to continue" | Out-Null}
-}
+The top of the menu displays a live status banner for **Hypervisor**, **TPM**, and **Secure Boot**.
+
+| Option | Action | Details |
+| :---: | :--- | :--- |
+| **1** | **Disable all** | Saves a backup of your current state, then turns off VBS, Memory Integrity (HVCI), Credential Guard, System Guard, and the hypervisor. Also disables Hyper-V, Virtual Machine Platform, Hypervisor Platform, Windows Sandbox, and hibernation. **Requires a restart.** |
+| **2** | **Restore protections** | Restores the exact registry values, Windows optional features, and hibernation state saved before option 1. If no backup exists, it applies Windows defaults instead. **Requires a restart.** |
+| **3** | **Check VBS/hypervisor status** | Run after a restart. Prints last boot time, `HypervisorPresent`, `Win32_DeviceGuard` VBS status, and running security services. Green **READY** means the hypervisor is off. |
+| **4** | **TPM / Secure Boot status** | Shows both states, prints the TPM spec version, and attempts auto-provisioning / `Initialize-Tpm` if the TPM is present in firmware but not ready. |
+| **5** | **Check disk is GPT / boot mode** | Optional diagnostic for the boot disk. Runs a read-only `mbr2gpt /validate` check first and only converts if you explicitly type `CONVERT`. |
+| **6** | **Reboot into UEFI firmware setup** | Reboots directly into your BIOS/UEFI setup screen (`shutdown /r /fw /t 3`) where TPM and Secure Boot are toggled. |
+| **7** | **Restart now** | Restarts the PC immediately (`Restart-Computer -Force`) so changes from option 1 or 2 take effect. |
+| **8** | **Exit** | Closes the menu. |
+| **H / ?** | **Help** | Displays the in-tool guide and recommended step order. |
+
+---
+
+## Requirements
+
+- **OS:** Windows 10 or Windows 11
+- **Privileges:** Administrator rights (the script requests UAC elevation automatically)
+- **Firmware:** UEFI system if you plan to use Secure Boot or option 6
+
+---
+
+## Quick start
+
+### Option A: Download from GitHub
+
+1. Open **`VBS-Toggle.bat`** in this repository and click **Download raw file** (top-right download icon).
+2. Double-click the downloaded file.
+3. Click **Yes** on the Administrator (UAC) prompt.
+
+> If Windows SmartScreen appears, click **More info** -> **Run anyway**. This is standard for downloaded scripts—feel free to open the file in Notepad first to review every line.
+
+### Option B: Download and launch via PowerShell
+
+Open **PowerShell** and run:
+
+    $f="$env:TEMP\VBS-Toggle.bat"; irm https://raw.githubusercontent.com/tiegamesout/VBS-Toggle/main/VBS-Toggle.bat -OutFile $f; Start-Process $f
+
+This downloads the script to disk first rather than executing it in memory. To inspect it before running, run only the `irm ... -OutFile $f` portion, open `$f` in Notepad, and then run `Start-Process $f`.
+
+### Option C: Clone the repository
+
+    git clone https://github.com/tiegamesout/VBS-Toggle.git
+    cd VBS-Toggle
+    .\VBS-Toggle.bat
+
+---
+
+## Recommended workflow
+
+1. Run **4** to check **TPM** and **Secure Boot** status. Red means it needs to be enabled in firmware.
+2. If anything is red, run **6** to reboot into UEFI setup:
+   - Enable TPM (usually named **Intel PTT**, **AMD fTPM**, or **Security Device Support**).
+   - Enable Secure Boot (**Boot** or **Security** tab -> OS type set to **Windows UEFI**).
+   - Save and exit, then reopen the tool and run **4** to confirm.
+3. If Secure Boot reports **UNSUPPORTED**, run **5** to check whether your boot disk is **MBR** or **GPT** and verify your boot mode.
+4. Run **1** to disable VBS and the hypervisor, then **7** to restart.
+5. After rebooting, reopen the tool and run **3**. It should report green **READY**.
+6. Whenever you want to revert everything, run **2** and restart.
+
+---
+
+## What option 1 modifies
+
+### Registry (`HKLM`)
+
+- `SYSTEM\CurrentControlSet\Control\DeviceGuard`
+  - `EnableVirtualizationBasedSecurity` -> `0`
+  - `HyperVVirtualizationBasedSecurityOptout` -> `1`
+- `SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\*` (`Enabled` -> `0`)
+  - `HypervisorEnforcedCodeIntegrity`
+  - `WindowsHello`
+  - `KeyGuard`
+  - `SystemGuard`
+- `SYSTEM\CurrentControlSet\Control\Lsa`
+  - `LsaCfgFlags` -> `0`
+- Deletes `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard`
+
+### Boot configuration (`bcdedit`) & power
+
+- Sets `hypervisorlaunchtype` to `off` (global, `{current}`, and `{default}`)
+- Sets `vsmlaunchtype` to `Off`
+- Runs `powercfg /h off` (disables hibernation and Fast Startup)
+
+### Windows optional features
+
+- `VirtualMachinePlatform`
+- `HypervisorPlatform`
+- `Microsoft-Hyper-V-All`
+- `Containers-DisposableClientVM`
+
+---
+
+## Backups & restore behavior
+
+The first time you run **option 1**, the script creates a snapshot under `C:\ProgramData\VBS-Toggle`:
+
+- **`state.json`** — Exact pre-change registry values, enabled optional features, and hibernation state. If a backup already exists, it is preserved so your original snapshot is not overwritten.
+- **Timestamped folder (`yyyyMMdd-HHmmss\`)** — Raw exports of:
+  - `DeviceGuard.reg`
+  - `DeviceGuardPolicy.reg` (if present)
+  - `bcd.bak`
+
+When you run **option 2**, the script restores your saved `state.json`, sets `hypervisorlaunchtype` back to `auto`, deletes `vsmlaunchtype`, and removes `state.json`. If no `state.json` is found, it restores standard Windows defaults instead.
+
+---
+
+## Important notes & side effects
+
+- **TPM and Secure Boot live in motherboard firmware.** Windows cannot toggle them directly—this tool can only inspect them, attempt TPM provisioning, and reboot you into UEFI setup.
+- **Hypervisor-dependent tools will stop working after option 1.** WSL2, Docker Desktop (WSL2 backend), Hyper-V VMs, and Windows Sandbox require the hypervisor. Option 2 re-enables them.
+- **Credential Guard with UEFI lock** cannot be turned off by registry changes alone. The tool warns you if it detects `LsaCfgFlags = 1`.
+- **Work or school PCs** managed by Group Policy or Intune may re-enable VBS automatically after reboot or policy refresh.
+- **Option 5 (`mbr2gpt /convert`) modifies your boot disk.** Back up your data first. After converting from MBR to GPT, you **must** switch your firmware to UEFI mode or Windows will not boot. The script requires you to type `CONVERT` explicitly before proceeding.
+- **Option 7 forces a restart** (`Restart-Computer -Force`)—save any open work first.
+
+---
+
+## Troubleshooting
+
+**Status still says `NOT READY` after a restart**
+- Credential Guard may be UEFI-locked.
+- Group Policy or Intune may be enforcing VBS.
+- WSL2, Docker, or another VM feature may have re-enabled the hypervisor.
+- Confirm you performed a full **Restart** (not a sign-out or Fast Startup shutdown).
+
+**`Secure Boot: UNSUPPORTED`**
+- Your PC is booting in Legacy/CSM mode, or does not support UEFI. Run **5** to check the boot disk, convert to GPT if necessary, then enable UEFI mode and disable CSM in firmware.
+
+**Option 6 (reboot to UEFI) does nothing**
+- `shutdown /r /fw` only works on UEFI systems. On legacy BIOS boards, press your motherboard's setup key (typically `Del`, `F2`, or `F10`) during startup.
+
+**TPM says not present**
+- Enable it in firmware first (option **6**), save and reboot, then run option **4** again.
+
+---
+
+## Changelog
+
+### v1.3.0 — 2026-12-20
+
+**Added**
+- Automatic backup of current settings (`state.json`, `.reg` exports, and `bcd.bak`) before Disable
+- Warning when Credential Guard appears UEFI-locked
+- Troubleshooting hints when the hypervisor remains active after restart
+
+**Changed**
+- Renamed "Enable all" to **"Restore protections"** so it restores your saved snapshot rather than overwriting with defaults
+- Screen clears between menu loops and waits for Enter
+
+**Fixed**
+- UAC elevation failing on file paths containing apostrophes
+- `mbr2gpt` now targets the boot disk explicitly
+- Restore now covers `SystemGuard` and Hyper-V/Containers optional features
+
+---
+
+## Disclaimer
+
+This tool modifies Windows security settings and boot configuration. It is provided **as-is**, without warranty of any kind. Back up important data before making changes, and use it at your own risk.
