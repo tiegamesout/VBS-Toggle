@@ -1,212 +1,89 @@
 # VBS-Toggle
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-1.4.4-informational.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-1.4.4-informational.svg)](#menu-options)
 [![Admin Required](https://img.shields.io/badge/privileges-Administrator-orange.svg)](#requirements)
 
-A lightweight, self-contained Windows batch + PowerShell utility that toggles **Virtualization-Based Security (VBS)** and the **Windows hypervisor** off and on—while also giving you quick diagnostics for **TPM**, **Secure Boot**, and **GPT/UEFI** boot readiness.
+A single-file Windows utility that toggles **Virtualization-Based Security (VBS)** and the **Windows hypervisor** off or back on, with built-in **TPM**, **Secure Boot**, and **GPT/UEFI** diagnostics.
 
-It runs from a single `.bat` file with a color-coded live status banner, confirms before making changes, logs every Disable/Restore run, and automatically snapshots your original settings so you can roll back cleanly at any time.
+It displays a live status banner, asks before making changes, logs every run, and automatically snapshots your original settings so you can roll everything back cleanly.
 
-> **Security notice:** Disabling VBS lowers Windows' built-in virtualization protections (Memory Integrity, Credential Guard, System Guard, Windows Hello, KeyGuard, and related features). Only use this on a machine where you understand and accept that trade-off. You can restore your original settings anytime with **option 2**.
-
----
-
-## Table of Contents
-
-- [Menu overview](#menu-overview)
-- [Requirements](#requirements)
-- [Quick start](#quick-start)
-- [Recommended workflow](#recommended-workflow)
-- [What option 1 modifies](#what-option-1-modifies)
-- [Backups, logs & restore behavior](#backups-logs--restore-behavior)
-- [Important notes & side effects](#important-notes--side-effects)
-- [Troubleshooting](#troubleshooting)
-- [Changelog](#changelog)
-- [Disclaimer](#disclaimer)
+> **Warning:** Disabling VBS lowers Windows' built-in protections (Memory Integrity, Credential Guard, System Guard, Windows Hello, and KeyGuard). Use option **2** anytime to restore them.
 
 ---
 
-## Menu overview
+## Menu options
 
-The top of the menu displays a color-coded live status banner for **Hypervisor**, **TPM**, and **Secure Boot** (Green = good/ready, Yellow = attention/not ready, Red = needs action).
+The top of the window shows live status for **Hypervisor**, **TPM**, and **Secure Boot** (`Green` = good/ready, `Yellow` = attention/not ready, `Red` = needs action).
 
-| Option | Action | Details |
+| Option | Name | What it does |
 | :---: | :--- | :--- |
-| **1** | **Disable all** | Saves a backup of your current state, then turns off VBS, Memory Integrity (HVCI), Credential Guard, System Guard, Windows Hello, KeyGuard, and the hypervisor. Also disables Hyper-V, Virtual Machine Platform, Hypervisor Platform, Windows Sandbox, and hibernation. **Requires a restart.** |
-| **2** | **Restore protections** | Restores the exact allow-listed registry values, `DeviceGuardPolicy.reg` (if present), Windows optional features, and hibernation state saved before option 1. If no backup exists, it applies Windows defaults instead. **Requires a restart.** |
-| **3** | **Check VBS/hypervisor status** | Run after a restart. Prints last boot time, `HypervisorPresent`, `Win32_DeviceGuard` VBS status, and running security services. Green **READY** means the hypervisor is off. |
-| **4** | **TPM / Secure Boot status** | Shows both states, prints the TPM spec version, and attempts auto-provisioning / `Initialize-Tpm` if the TPM is present in firmware but not ready. |
-| **5** | **Check disk is GPT / boot mode** | Optional diagnostic for the boot disk. Checks BitLocker encryption status before offering a read-only `mbr2gpt /validate` check, and only converts if you explicitly type `CONVERT`. |
-| **6** | **Reboot into UEFI firmware setup** | Reboots directly into your BIOS/UEFI setup screen (`shutdown /r /fw /t 3`) where TPM and Secure Boot are toggled. |
-| **7** | **Restart now** | Restarts the PC immediately (`Restart-Computer -Force`) so changes from option 1 or 2 take effect. |
-| **8** | **Exit** | Closes the menu. |
-| **H / ?** | **Help** | Displays the in-tool guide, recommended step order, and color legend. |
+| **1** | **Disable all** | Backs up your current settings, then disables VBS, Memory Integrity (HVCI), Credential Guard, System Guard, Windows Hello, KeyGuard, Hyper-V, Virtual Machine Platform, Hypervisor Platform, Windows Sandbox, and hibernation. **Needs a restart.** |
+| **2** | **Restore protections** | Restores your saved registry settings, `DeviceGuardPolicy.reg` (if present), optional features, and hibernation (or applies Windows defaults if no backup exists). **Needs a restart.** |
+| **3** | **Check VBS/hypervisor status** | Run after restarting. Prints boot time, `HypervisorPresent`, `Win32_DeviceGuard` status, and running security services. Green **READY** means everything is off. |
+| **4** | **TPM / Secure Boot status** | Shows both states, prints the TPM spec version, and attempts auto-provisioning / `Initialize-Tpm` if TPM is enabled in firmware but not ready. |
+| **5** | **Check disk is GPT / boot mode** | Optional. Checks BitLocker status first, runs a read-only `mbr2gpt /validate` check, and only converts MBR to GPT if you type `CONVERT`. |
+| **6** | **Reboot into UEFI firmware setup** | Reboots directly into your BIOS/UEFI menu (`shutdown /r /fw /t 3`) so you can toggle TPM and Secure Boot. |
+| **7** | **Restart now** | Forces an immediate restart (`Restart-Computer -Force`) so changes from option 1 or 2 take effect. |
+| **H / ?** | **Help** | Shows the recommended step order and notes inside the tool. |
 
 ---
 
 ## Requirements
 
-- **OS:** Windows 10 or Windows 11
-- **Privileges:** Administrator rights (the script requests UAC elevation automatically)
-- **Firmware:** UEFI system if you plan to use Secure Boot or option 6
+- **OS:** Windows 10 or Windows 11 (including 24H2 / 25H2 / 26H2)
+- **Privileges:** Administrator (auto-prompts via UAC on launch)
+- **Firmware:** UEFI (required for Secure Boot and option 6)
 
 ---
 
-## Quick start
+## How to run
 
-### Option A: Download from GitHub
+### Option A: Download & run
+1. Open **`VBS-Toggle.bat`** in this repo and click **Download raw file**.
+2. Double-click the file and click **Yes** on the admin prompt.
+3. If SmartScreen pops up, click **More info** -> **Run anyway**.
 
-1. Open **`VBS-Toggle.bat`** in this repository and click **Download raw file** (top-right download icon).
-2. Double-click the downloaded file.
-3. Click **Yes** on the Administrator (UAC) prompt.
-
-> If Windows SmartScreen appears, click **More info** -> **Run anyway**. This is standard for downloaded scripts—feel free to open the file in Notepad first to review every line.
-
-### Option B: Download and launch via PowerShell
-
-Open **PowerShell** and run:
+### Option B: PowerShell one-liner
+Downloads the script to `%TEMP%` first so you can inspect it if you want, then launches it:
 
     $f="$env:TEMP\VBS-Toggle.bat"; irm https://raw.githubusercontent.com/tiegamesout/VBS-Toggle/main/VBS-Toggle.bat -OutFile $f; Start-Process $f
 
-This downloads the script to disk first rather than executing it in memory. To inspect it before running, run only the `irm ... -OutFile $f` portion, open `$f` in Notepad, and then run `Start-Process $f`.
+---
 
-### Option C: Clone the repository
+## Recommended order
 
-    git clone https://github.com/tiegamesout/VBS-Toggle.git
-    cd VBS-Toggle
-    .\VBS-Toggle.bat
+1. **4** — Check **TPM** and **Secure Boot**. If either is red, run **6** to turn them on in BIOS/UEFI (`Intel PTT` / `AMD fTPM` and `Windows UEFI` Secure Boot), then re-check with **4**.
+2. **5** — Only needed if Secure Boot says `UNSUPPORTED` (MBR drive).
+3. **1** -> **7** — Disable VBS/hypervisor and restart.
+4. **3** — Confirm it reports green **READY**.
+5. **2** -> **7** — Undo everything and restart whenever you want protections back.
 
 ---
 
-## Recommended workflow
+## What gets changed & backed up
 
-1. Run **4** to check **TPM** and **Secure Boot** status. Red means it needs to be enabled in firmware.
-2. If anything is red, run **6** to reboot into UEFI setup:
-   - Enable TPM (usually named **Intel PTT**, **AMD fTPM**, or **Security Device Support**).
-   - Enable Secure Boot (**Boot** or **Security** tab -> OS type set to **Windows UEFI**).
-   - Save and exit, then reopen the tool and run **4** to confirm.
-3. If Secure Boot reports **UNSUPPORTED**, run **5** to check whether your boot disk is **MBR** or **GPT** and verify your boot mode.
-4. Run **1** to disable VBS and the hypervisor, then **7** to restart.
-5. After rebooting, reopen the tool and run **3**. It should report green **READY**.
-6. Whenever you want to revert everything, run **2** and restart.
+### Changed by Option 1
+- **Registry (`HKLM`):** Disables `EnableVirtualizationBasedSecurity`, `HypervisorEnforcedCodeIntegrity`, `WindowsHello`, `KeyGuard`, `SystemGuard`, and `LsaCfgFlags`; sets `HyperVVirtualizationBasedSecurityOptout = 1`; removes `SOFTWARE\Policies\Microsoft\Windows\DeviceGuard`.
+- **Boot & Power:** Sets `hypervisorlaunchtype` and `vsmlaunchtype` to `off` via `bcdedit`; disables hibernation and Fast Startup (`powercfg /h off`).
+- **Windows Features:** Disables `VirtualMachinePlatform`, `HypervisorPlatform`, `Microsoft-Hyper-V-All`, and `Containers-DisposableClientVM`.
 
----
-
-## What option 1 modifies
-
-### Registry (`HKLM`)
-
-- `SYSTEM\CurrentControlSet\Control\DeviceGuard`
-  - `EnableVirtualizationBasedSecurity` -> `0`
-  - `HyperVVirtualizationBasedSecurityOptout` -> `1`
-- `SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\*` (`Enabled` -> `0`)
-  - `HypervisorEnforcedCodeIntegrity`
-  - `WindowsHello`
-  - `KeyGuard`
-  - `SystemGuard`
-- `SYSTEM\CurrentControlSet\Control\Lsa`
-  - `LsaCfgFlags` -> `0`
-- Deletes `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard` (backed up to `DeviceGuardPolicy.reg` first)
-
-### Boot configuration (`bcdedit`) & power
-
-- Sets `hypervisorlaunchtype` to `off` (global, `{current}`, and `{default}`)
-- Sets `vsmlaunchtype` to `Off`
-- Runs `powercfg /h off` (disables hibernation and Fast Startup)
-
-### Windows optional features
-
-- `VirtualMachinePlatform`
-- `HypervisorPlatform`
-- `Microsoft-Hyper-V-All`
-- `Containers-DisposableClientVM`
+### Saved in `C:\ProgramData\VBS-Toggle\`
+- **`state.json` & `DeviceGuardPolicy.reg`** — Your exact pre-change snapshot used by Option 2. Kept automatically if any restore step fails so you never lose your rollback data.
+- **`<timestamp>\`** — Raw `.reg` exports and `bcd.bak`.
+- **`logs\`** — Full PowerShell transcripts of every Disable/Restore run.
 
 ---
 
-## Backups, logs & restore behavior
+## Good to know
 
-Every run of **option 1** saves a timestamped raw backup under `C:\ProgramData\VBS-Toggle\<yyyyMMdd-HHmmss>\` and writes a session transcript under `C:\ProgramData\VBS-Toggle\logs\`:
-
-- **`state.json`** — Exact pre-change registry values, enabled optional features, and hibernation state. If a `state.json` already exists, it is preserved so your original snapshot is not overwritten.
-- **`DeviceGuardPolicy.reg`** — Copy of `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard` (if present before Disable), used by option 2 to restore policy settings.
-- **Timestamped folder (`yyyyMMdd-HHmmss\`)** — Raw exports of `DeviceGuard.reg`, `DeviceGuardPolicy.reg` (if present), and `bcd.bak`.
-
-When you run **option 2**:
-- Only the known registry targets defined in the script are restored (unknown entries are skipped).
-- `DeviceGuardPolicy.reg` is re-imported if a backup exists.
-- `hypervisorlaunchtype` is set back to `auto` and `vsmlaunchtype` is deleted.
-- Backup files (`state.json` and `DeviceGuardPolicy.reg`) are only removed if **every** restore step succeeds without errors; otherwise they are kept so you can retry.
-
----
-
-## Important notes & side effects
-
-- **TPM and Secure Boot live in motherboard firmware.** Windows cannot toggle them directly—this tool can only inspect them, attempt TPM provisioning, and reboot you into UEFI setup.
-- **Hypervisor-dependent tools will stop working after option 1.** WSL2, Docker Desktop (WSL2 backend), Hyper-V VMs, and Windows Sandbox require the hypervisor. Option 2 re-enables them.
-- **Credential Guard with UEFI lock** cannot be turned off by registry changes alone. The tool checks both `Control\Lsa` and `Policies\Microsoft\Windows\DeviceGuard` for `LsaCfgFlags = 1` and warns you if detected.
-- **Work or school PCs** managed by Group Policy or Intune may re-enable VBS automatically after reboot or policy refresh.
-- **Option 5 (`mbr2gpt /convert`) modifies your boot disk.** BitLocker must be fully decrypted first (the tool checks this automatically). Back up your data first. After converting from MBR to GPT, you **must** switch your firmware to UEFI mode or Windows will not boot. The script requires you to type `CONVERT` explicitly before proceeding.
-- **Option 7 forces a restart** (`Restart-Computer -Force`)—save any open work first.
-
----
-
-## Troubleshooting
-
-**Status still says `NOT READY` after a restart**
-- If you are running inside a **Virtual Machine**, `HypervisorPresent: True` is expected (it reports the VM host). Check that `VBS status: 0` and `Services running: 0`.
-- Credential Guard may be UEFI-locked.
-- Group Policy or Intune may be enforcing VBS.
-- WSL2, Docker, or another VM feature may have re-enabled the hypervisor.
-- Confirm you performed a full **Restart** (not a sign-out or Fast Startup shutdown).
-
-**`Secure Boot: UNSUPPORTED`**
-- Your PC is booting in Legacy/CSM mode, or does not support UEFI. Run **5** to check the boot disk, convert to GPT if necessary, then enable UEFI mode and disable CSM in firmware.
-
-**Option 6 (reboot to UEFI) does nothing**
-- `shutdown /r /fw` only works on UEFI systems. On legacy BIOS boards, press your motherboard's setup key (typically `Del`, `F2`, or `F10`) during startup.
-
-**TPM says not present**
-- Enable it in firmware first (option **6**), save and reboot, then run option **4** again.
-
----
-
-## Changelog
-
-### v1.4.4 — 2026-12-20
-
-**Added**
-- Option 2 now re-imports `DeviceGuardPolicy.reg` when a policy backup existed before Disable
-- Credential Guard UEFI-lock warning now checks `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard\LsaCfgFlags` in addition to `Control\Lsa`
-
-**Changed**
-- Backup cleanup on Restore now removes `DeviceGuardPolicy.reg` alongside `state.json` only when all restore steps succeed
-
-### v1.4.3
-
-- Added session transcript logging under `C:\ProgramData\VBS-Toggle\logs\`
-- Added BitLocker decryption check before `mbr2gpt` in option 5
-- Added allow-list validation and error-safe `state.json` retention on Restore
-- Added color-coded live status banner and error handling for `Win32_DeviceGuard` queries
-
-### v1.3.0 — 2026-12-20
-
-**Added**
-- Automatic backup of current settings (`state.json`, `.reg` exports, and `bcd.bak`) before Disable
-- Warning when Credential Guard appears UEFI-locked
-- Troubleshooting hints when the hypervisor remains active after restart
-
-**Changed**
-- Renamed "Enable all" to **"Restore protections"** so it restores your saved snapshot rather than overwriting with defaults
-- Screen clears between menu loops and waits for Enter
-
-**Fixed**
-- UAC elevation failing on file paths containing apostrophes
-- `mbr2gpt` now targets the boot disk explicitly
-- Restore now covers `SystemGuard` and Hyper-V/Containers optional features
+- **Breaks hypervisor apps while disabled:** WSL2, Docker Desktop (WSL2), Hyper-V VMs, and Windows Sandbox will not run until you restore with Option 2.
+- **Testing inside a VM:** `HypervisorPresent: True` is normal in a guest VM (it detects the host hypervisor). As long as `VBS status: 0` and `Services running: 0`, VBS is off.
+- **UEFI locks & managed PCs:** If Credential Guard is UEFI-locked (the tool warns you if detected), Group Policy/Intune enforces VBS, or a stubborn Windows 11 25H2/26H2 build keeps VBS active, registry/BCD edits alone won't clear it—use Microsoft's Device Guard Readiness Tool (`DG_Readiness_Tool_v3.6.ps1 -Disable -AutoReboot`).
+- **Disk conversion risk (Option 5):** `mbr2gpt /convert` modifies your boot disk. Back up first, ensure BitLocker is decrypted, and switch firmware to UEFI mode immediately after converting or Windows won't boot.
 
 ---
 
 ## Disclaimer
 
-This tool modifies Windows security settings and boot configuration. It is provided **as-is**, without warranty of any kind. Back up important data before making changes, and use it at your own risk.
+This tool modifies Windows security settings, boot configuration, and disk partitions (if option 5 is used). Provided **as-is** with no warranty—back up important data and use at your own risk.
