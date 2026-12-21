@@ -1,14 +1,14 @@
 # VBS-Toggle
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-1.3.0-informational.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-1.4.4-informational.svg)](#changelog)
 [![Admin Required](https://img.shields.io/badge/privileges-Administrator-orange.svg)](#requirements)
 
 A lightweight, self-contained Windows batch + PowerShell utility that toggles **Virtualization-Based Security (VBS)** and the **Windows hypervisor** off and on—while also giving you quick diagnostics for **TPM**, **Secure Boot**, and **GPT/UEFI** boot readiness.
 
-It runs from a single `.bat` file with a live status banner, confirms before making changes, and automatically snapshots your original settings so you can roll back cleanly at any time.
+It runs from a single `.bat` file with a color-coded live status banner, confirms before making changes, logs every Disable/Restore run, and automatically snapshots your original settings so you can roll back cleanly at any time.
 
-> **Security notice:** Disabling VBS lowers Windows' built-in virtualization protections (Memory Integrity, Credential Guard, System Guard, and related features). Only use this on a machine where you understand and accept that trade-off. You can restore your original settings anytime with **option 2**.
+> **Security notice:** Disabling VBS lowers Windows' built-in virtualization protections (Memory Integrity, Credential Guard, System Guard, Windows Hello, KeyGuard, and related features). Only use this on a machine where you understand and accept that trade-off. You can restore your original settings anytime with **option 2**.
 
 ---
 
@@ -19,7 +19,7 @@ It runs from a single `.bat` file with a live status banner, confirms before mak
 - [Quick start](#quick-start)
 - [Recommended workflow](#recommended-workflow)
 - [What option 1 modifies](#what-option-1-modifies)
-- [Backups & restore behavior](#backups--restore-behavior)
+- [Backups, logs & restore behavior](#backups-logs--restore-behavior)
 - [Important notes & side effects](#important-notes--side-effects)
 - [Troubleshooting](#troubleshooting)
 - [Changelog](#changelog)
@@ -29,19 +29,19 @@ It runs from a single `.bat` file with a live status banner, confirms before mak
 
 ## Menu overview
 
-The top of the menu displays a live status banner for **Hypervisor**, **TPM**, and **Secure Boot**.
+The top of the menu displays a color-coded live status banner for **Hypervisor**, **TPM**, and **Secure Boot** (Green = good/ready, Yellow = attention/not ready, Red = needs action).
 
 | Option | Action | Details |
 | :---: | :--- | :--- |
-| **1** | **Disable all** | Saves a backup of your current state, then turns off VBS, Memory Integrity (HVCI), Credential Guard, System Guard, and the hypervisor. Also disables Hyper-V, Virtual Machine Platform, Hypervisor Platform, Windows Sandbox, and hibernation. **Requires a restart.** |
-| **2** | **Restore protections** | Restores the exact registry values, Windows optional features, and hibernation state saved before option 1. If no backup exists, it applies Windows defaults instead. **Requires a restart.** |
+| **1** | **Disable all** | Saves a backup of your current state, then turns off VBS, Memory Integrity (HVCI), Credential Guard, System Guard, Windows Hello, KeyGuard, and the hypervisor. Also disables Hyper-V, Virtual Machine Platform, Hypervisor Platform, Windows Sandbox, and hibernation. **Requires a restart.** |
+| **2** | **Restore protections** | Restores the exact allow-listed registry values, `DeviceGuardPolicy.reg` (if present), Windows optional features, and hibernation state saved before option 1. If no backup exists, it applies Windows defaults instead. **Requires a restart.** |
 | **3** | **Check VBS/hypervisor status** | Run after a restart. Prints last boot time, `HypervisorPresent`, `Win32_DeviceGuard` VBS status, and running security services. Green **READY** means the hypervisor is off. |
 | **4** | **TPM / Secure Boot status** | Shows both states, prints the TPM spec version, and attempts auto-provisioning / `Initialize-Tpm` if the TPM is present in firmware but not ready. |
-| **5** | **Check disk is GPT / boot mode** | Optional diagnostic for the boot disk. Runs a read-only `mbr2gpt /validate` check first and only converts if you explicitly type `CONVERT`. |
+| **5** | **Check disk is GPT / boot mode** | Optional diagnostic for the boot disk. Checks BitLocker encryption status before offering a read-only `mbr2gpt /validate` check, and only converts if you explicitly type `CONVERT`. |
 | **6** | **Reboot into UEFI firmware setup** | Reboots directly into your BIOS/UEFI setup screen (`shutdown /r /fw /t 3`) where TPM and Secure Boot are toggled. |
 | **7** | **Restart now** | Restarts the PC immediately (`Restart-Computer -Force`) so changes from option 1 or 2 take effect. |
 | **8** | **Exit** | Closes the menu. |
-| **H / ?** | **Help** | Displays the in-tool guide and recommended step order. |
+| **H / ?** | **Help** | Displays the in-tool guide, recommended step order, and color legend. |
 
 ---
 
@@ -107,7 +107,7 @@ This downloads the script to disk first rather than executing it in memory. To i
   - `SystemGuard`
 - `SYSTEM\CurrentControlSet\Control\Lsa`
   - `LsaCfgFlags` -> `0`
-- Deletes `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard`
+- Deletes `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard` (backed up to `DeviceGuardPolicy.reg` first)
 
 ### Boot configuration (`bcdedit`) & power
 
@@ -124,17 +124,19 @@ This downloads the script to disk first rather than executing it in memory. To i
 
 ---
 
-## Backups & restore behavior
+## Backups, logs & restore behavior
 
-The first time you run **option 1**, the script creates a snapshot under `C:\ProgramData\VBS-Toggle`:
+Every run of **option 1** saves a timestamped raw backup under `C:\ProgramData\VBS-Toggle\<yyyyMMdd-HHmmss>\` and writes a session transcript under `C:\ProgramData\VBS-Toggle\logs\`:
 
-- **`state.json`** — Exact pre-change registry values, enabled optional features, and hibernation state. If a backup already exists, it is preserved so your original snapshot is not overwritten.
-- **Timestamped folder (`yyyyMMdd-HHmmss\`)** — Raw exports of:
-  - `DeviceGuard.reg`
-  - `DeviceGuardPolicy.reg` (if present)
-  - `bcd.bak`
+- **`state.json`** — Exact pre-change registry values, enabled optional features, and hibernation state. If a `state.json` already exists, it is preserved so your original snapshot is not overwritten.
+- **`DeviceGuardPolicy.reg`** — Copy of `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard` (if present before Disable), used by option 2 to restore policy settings.
+- **Timestamped folder (`yyyyMMdd-HHmmss\`)** — Raw exports of `DeviceGuard.reg`, `DeviceGuardPolicy.reg` (if present), and `bcd.bak`.
 
-When you run **option 2**, the script restores your saved `state.json`, sets `hypervisorlaunchtype` back to `auto`, deletes `vsmlaunchtype`, and removes `state.json`. If no `state.json` is found, it restores standard Windows defaults instead.
+When you run **option 2**:
+- Only the known registry targets defined in the script are restored (unknown entries are skipped).
+- `DeviceGuardPolicy.reg` is re-imported if a backup exists.
+- `hypervisorlaunchtype` is set back to `auto` and `vsmlaunchtype` is deleted.
+- Backup files (`state.json` and `DeviceGuardPolicy.reg`) are only removed if **every** restore step succeeds without errors; otherwise they are kept so you can retry.
 
 ---
 
@@ -142,9 +144,9 @@ When you run **option 2**, the script restores your saved `state.json`, sets `hy
 
 - **TPM and Secure Boot live in motherboard firmware.** Windows cannot toggle them directly—this tool can only inspect them, attempt TPM provisioning, and reboot you into UEFI setup.
 - **Hypervisor-dependent tools will stop working after option 1.** WSL2, Docker Desktop (WSL2 backend), Hyper-V VMs, and Windows Sandbox require the hypervisor. Option 2 re-enables them.
-- **Credential Guard with UEFI lock** cannot be turned off by registry changes alone. The tool warns you if it detects `LsaCfgFlags = 1`.
+- **Credential Guard with UEFI lock** cannot be turned off by registry changes alone. The tool checks both `Control\Lsa` and `Policies\Microsoft\Windows\DeviceGuard` for `LsaCfgFlags = 1` and warns you if detected.
 - **Work or school PCs** managed by Group Policy or Intune may re-enable VBS automatically after reboot or policy refresh.
-- **Option 5 (`mbr2gpt /convert`) modifies your boot disk.** Back up your data first. After converting from MBR to GPT, you **must** switch your firmware to UEFI mode or Windows will not boot. The script requires you to type `CONVERT` explicitly before proceeding.
+- **Option 5 (`mbr2gpt /convert`) modifies your boot disk.** BitLocker must be fully decrypted first (the tool checks this automatically). Back up your data first. After converting from MBR to GPT, you **must** switch your firmware to UEFI mode or Windows will not boot. The script requires you to type `CONVERT` explicitly before proceeding.
 - **Option 7 forces a restart** (`Restart-Computer -Force`)—save any open work first.
 
 ---
@@ -152,6 +154,7 @@ When you run **option 2**, the script restores your saved `state.json`, sets `hy
 ## Troubleshooting
 
 **Status still says `NOT READY` after a restart**
+- If you are running inside a **Virtual Machine**, `HypervisorPresent: True` is expected (it reports the VM host). Check that `VBS status: 0` and `Services running: 0`.
 - Credential Guard may be UEFI-locked.
 - Group Policy or Intune may be enforcing VBS.
 - WSL2, Docker, or another VM feature may have re-enabled the hypervisor.
@@ -169,6 +172,22 @@ When you run **option 2**, the script restores your saved `state.json`, sets `hy
 ---
 
 ## Changelog
+
+### v1.4.4 — 2026-12-20
+
+**Added**
+- Option 2 now re-imports `DeviceGuardPolicy.reg` when a policy backup existed before Disable
+- Credential Guard UEFI-lock warning now checks `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard\LsaCfgFlags` in addition to `Control\Lsa`
+
+**Changed**
+- Backup cleanup on Restore now removes `DeviceGuardPolicy.reg` alongside `state.json` only when all restore steps succeed
+
+### v1.4.3
+
+- Added session transcript logging under `C:\ProgramData\VBS-Toggle\logs\`
+- Added BitLocker decryption check before `mbr2gpt` in option 5
+- Added allow-list validation and error-safe `state.json` retention on Restore
+- Added color-coded live status banner and error handling for `Win32_DeviceGuard` queries
 
 ### v1.3.0 — 2026-12-20
 
