@@ -10,11 +10,13 @@ if %errorlevel% neq 0 (
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -LiteralPath $env:SELF -Raw; $i=$t.IndexOf('#PS'+'START'); Invoke-Expression $t.Substring($i)"
 exit /b
 #PSSTART
-$ver="1.4.3"
+$ver="1.4.4"
 $dgp="SYSTEM\CurrentControlSet\Control\DeviceGuard"
+$dgpPolicy="SOFTWARE\Policies\Microsoft\Windows\DeviceGuard"
 $lsap="SYSTEM\CurrentControlSet\Control\Lsa"
 $bk="$env:ProgramData\VBS-Toggle"
 $stateFile="$bk\state.json"
+$policyBackup="$bk\DeviceGuardPolicy.reg"
 $regTargets=@(
 @($dgp,"EnableVirtualizationBasedSecurity"),
 @($dgp,"HyperVVirtualizationBasedSecurityOptout"),
@@ -53,7 +55,10 @@ function Save-State{
     $d="$bk\"+(Get-Date -Format "yyyyMMdd-HHmmss")
     New-Item -ItemType Directory -Force -Path $d | Out-Null
     reg export "HKLM\$dgp" "$d\DeviceGuard.reg" /y 2>&1 | Out-Null
-    reg export "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" "$d\DeviceGuardPolicy.reg" /y 2>&1 | Out-Null
+    reg export "HKLM\$dgpPolicy" "$d\DeviceGuardPolicy.reg" /y 2>&1 | Out-Null
+    if((Test-Path -LiteralPath "$d\DeviceGuardPolicy.reg") -and -not (Test-Path -LiteralPath $policyBackup)){
+        Copy-Item -LiteralPath "$d\DeviceGuardPolicy.reg" -Destination $policyBackup -Force
+    }
     bcdedit /export "$d\bcd.bak" 2>&1 | Out-Null
     Write-Host "Raw backup (reg + bcd) saved to $d" -ForegroundColor Green
 
@@ -76,7 +81,10 @@ function Save-State{
 function Dis{
     $ok=$true
     $lsa=Get-RegVal $lsap "LsaCfgFlags"
-    if($lsa -eq 1){Write-Host "WARNING: Credential Guard looks UEFI-locked. Registry changes alone may not turn it off. See Microsoft's docs on disabling Credential Guard with UEFI lock." -ForegroundColor Red}
+    $lsaPol=Get-RegVal $dgpPolicy "LsaCfgFlags"
+    if($lsa -eq 1 -or $lsaPol -eq 1){
+        Write-Host "WARNING: Credential Guard looks UEFI-locked. Registry changes alone may not turn it off. See Microsoft's docs on disabling Credential Guard with UEFI lock." -ForegroundColor Red
+    }
     Write-Host "NOTE: this turns off the Windows Hello and KeyGuard scenarios as well." -ForegroundColor Yellow
 
     $enabled=@()
@@ -94,7 +102,7 @@ function Dis{
         if(-not (Set-Reg "$dgp\Scenarios\$s" Enabled 0)){$ok=$false}
     }
     if(-not (Set-Reg $lsap LsaCfgFlags 0)){$ok=$false}
-    reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard" /f 2>&1 | Out-Null
+    reg delete "HKLM\$dgpPolicy" /f 2>&1 | Out-Null
     bcdedit /set hypervisorlaunchtype off 2>&1 | Out-Null
     bcdedit /set vsmlaunchtype Off 2>&1 | Out-Null
     bcdedit /set "{current}" hypervisorlaunchtype off 2>&1 | Out-Null
@@ -138,6 +146,15 @@ function Ena{
             }
         }
         if($s.Hibernate){powercfg /h on 2>&1 | Out-Null}
+        if(Test-Path -LiteralPath $policyBackup){
+            reg import $policyBackup 2>&1 | Out-Null
+            if($LASTEXITCODE -ne 0){
+                Write-Host "  WARN: failed to import $policyBackup (exit $LASTEXITCODE)" -ForegroundColor DarkYellow
+                $allOk=$false
+            }else{
+                Write-Host "Restored DeviceGuard policy registry key." -ForegroundColor Green
+            }
+        }
     }else{
         Write-Host "No saved backup found, turning on Windows defaults instead..." -ForegroundColor Cyan
         if(-not (Set-Reg $dgp EnableVirtualizationBasedSecurity 1)){$allOk=$false}
@@ -166,8 +183,9 @@ function Ena{
     if($s){
         if($allOk){
             Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $policyBackup -Force -ErrorAction SilentlyContinue
         }else{
-            Write-Host "Some restore steps failed. Keeping $stateFile so you can retry." -ForegroundColor Yellow
+            Write-Host "Some restore steps failed. Keeping backup files in $bk so you can retry." -ForegroundColor Yellow
         }
     }
     return $allOk
@@ -298,7 +316,7 @@ function Help{
     Write-Host "   converting means Windows won't boot until you fix it."
     Write-Host " - A transcript of every run is saved under $bk\logs\."
     Write-Host " - Restore only touches the registry entries this script defines; unknown entries"
-    Write-Host "   are skipped and the backup file is kept."
+    Write-Host "   are skipped and the backup files are kept."
     Write-Host ""
     Write-Host "Color legend:" -ForegroundColor Cyan
     Write-Host "  Green  = good / ready" -ForegroundColor Green
