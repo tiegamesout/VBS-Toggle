@@ -2,7 +2,7 @@
 setlocal
 title VBS / Hypervisor Toggle
 set "SELF=%~f0"
-net session >nul 2>&1
+fltmc >nul 2>&1
 if %errorlevel% neq 0 (
     powershell -NoProfile -Command "Start-Process -FilePath $env:SELF -WorkingDirectory (Split-Path -Parent $env:SELF) -Verb RunAs"
     exit /b
@@ -10,7 +10,7 @@ if %errorlevel% neq 0 (
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -LiteralPath $env:SELF -Raw; $i=$t.IndexOf('#PS'+'START'); Invoke-Expression $t.Substring($i)"
 exit /b
 #PSSTART
-$ver="1.4.5"
+$ver="1.4.6"
 $dgp="SYSTEM\CurrentControlSet\Control\DeviceGuard"
 $dgpPolicy="SOFTWARE\Policies\Microsoft\Windows\DeviceGuard"
 $lsap="SYSTEM\CurrentControlSet\Control\Lsa"
@@ -29,6 +29,10 @@ $regTargets=@(
 $features="VirtualMachinePlatform","HypervisorPlatform","Microsoft-Hyper-V-All","Containers-DisposableClientVM"
 $script:cachedBanner=$null
 
+function Test-Admin{
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
 function Set-Reg($p,$n,$v){
     reg add "HKLM\$p" /v $n /t REG_DWORD /d $v /f 2>&1 | Out-Null
     if($LASTEXITCODE -ne 0){Write-Host "  WARN: could not set HKLM\$p\$n = $v (exit $LASTEXITCODE)" -ForegroundColor DarkYellow; return $false}
@@ -108,9 +112,15 @@ function Dis{
     Write-Host "NOTE: this turns off the Windows Hello and KeyGuard scenarios as well." -ForegroundColor Yellow
 
     $enabled=@()
-    foreach($f in $features){
-        $o=Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
-        if($o -and $o.State -eq "Enabled"){$enabled+=$f}
+    try{
+        foreach($f in $features){
+            $o=Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+            if($o -and $o.State -eq "Enabled"){$enabled+=$f}
+        }
+    }catch{
+        Write-Host "ERROR: could not read Windows features: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "Stopped before changing anything. No restart needed." -ForegroundColor Yellow
+        return $false
     }
     if($enabled.Count -gt 0){Write-Host ("Features that will be disabled: "+($enabled -join ", ")) -ForegroundColor Yellow}
     else{Write-Host "No target Windows features are currently enabled." -ForegroundColor DarkGray}
@@ -390,6 +400,10 @@ function Help{
     Write-Host ""
 }
 
+if(-not (Test-Admin)){
+    Write-Host "This tool needs administrator rights. Nothing was changed." -ForegroundColor Red
+    Write-Host "Run VBS-Toggle.bat and click Yes on the UAC prompt, or paste this into PowerShell opened with 'Run as administrator'." -ForegroundColor Yellow
+}else{
 Update-Banner
 $c=""
 while($c -ne "8"){
@@ -444,4 +458,5 @@ while($c -ne "8"){
     default{Write-Host "Invalid choice." -ForegroundColor Red}
     }
     if($c -ne "8"){Read-Host "Press Enter to continue" | Out-Null}
+}
 }
