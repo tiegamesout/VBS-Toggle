@@ -234,3 +234,11 @@ This tool supports both **Windows 10** and **Windows 11** (including recent buil
 ## Disclaimer
 
 This tool modifies Windows security settings and boot configuration. It is provided **as-is**, without warranty of any kind. Back up important data before making changes, and use it at your own risk.
+### v1.4.5 — 2026-12-30
+
+**Fixed**
+- Stopped Option 1 (**Disable all**) and the Option 2 default fallback from disabling `WindowsHello` and `KeyGuard` scenarios, preventing Windows Hello PINs, biometrics, and passkeys from breaking after reboot
+- Kept `WindowsHello` and `KeyGuard` in the restore allow-list so users with older `state.json` backups can still restore them cleanly without `SKIP` errors
+
+**Changed**
+- Updated the Option 1 notice and Help screen to confirm Windows Hello and KeyGuard remain enabled
