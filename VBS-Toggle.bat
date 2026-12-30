@@ -2,15 +2,15 @@
 setlocal
 title VBS / Hypervisor Toggle
 set "SELF=%~f0"
-fltmc >nul 2>&1
+net session >nul 2>&1
 if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -FilePath $env:SELF -WorkingDirectory (Split-Path -Parent $env:SELF) -Verb RunAs"
+    powershell -NoProfile -Command "Start-Process -FilePath $env:SELF -Verb RunAs"
     exit /b
 )
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -LiteralPath $env:SELF -Raw; $i=$t.IndexOf('#PS'+'START'); Invoke-Expression $t.Substring($i)"
 exit /b
 #PSSTART
-$ver="1.4.6"
+$ver="1.4.5"
 $dgp="SYSTEM\CurrentControlSet\Control\DeviceGuard"
 $dgpPolicy="SOFTWARE\Policies\Microsoft\Windows\DeviceGuard"
 $lsap="SYSTEM\CurrentControlSet\Control\Lsa"
@@ -27,12 +27,7 @@ $regTargets=@(
 @($lsap,"LsaCfgFlags")
 )
 $features="VirtualMachinePlatform","HypervisorPlatform","Microsoft-Hyper-V-All","Containers-DisposableClientVM"
-$script:cachedBanner=$null
 
-function Test-Admin{
-    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
-    return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-}
 function Set-Reg($p,$n,$v){
     reg add "HKLM\$p" /v $n /t REG_DWORD /d $v /f 2>&1 | Out-Null
     if($LASTEXITCODE -ne 0){Write-Host "  WARN: could not set HKLM\$p\$n = $v (exit $LASTEXITCODE)" -ForegroundColor DarkYellow; return $false}
@@ -45,16 +40,6 @@ function Remove-Reg($p,$n){
 }
 function Get-RegVal($p,$n){try{(Get-ItemProperty -Path "HKLM:\$p" -Name $n -ErrorAction Stop).$n}catch{$null}}
 function Ask($m){return ((Read-Host "$m (y/N)") -match '^[yY]')}
-
-function Get-BcdVal($key){
-    try{
-        $out=bcdedit /enum "{current}" 2>$null
-        foreach($line in $out){
-            if($line -match "^\s*$key\s+(.+)$"){return $Matches[1].Trim()}
-        }
-    }catch{}
-    return $null
-}
 
 function Start-Log{
     try{
@@ -89,16 +74,7 @@ function Save-State{
         if($o -and $o.State -eq "Enabled"){$feat+=$f}
     }
     $hib=((Get-RegVal "SYSTEM\CurrentControlSet\Control\Power" "HibernateEnabled") -eq 1)
-    $hvLaunch=Get-BcdVal "hypervisorlaunchtype"
-    $vsmLaunch=Get-BcdVal "vsmlaunchtype"
-    [pscustomobject]@{
-        Saved=(Get-Date).ToString("s")
-        Regs=$regs
-        Features=$feat
-        Hibernate=$hib
-        HypervisorLaunch=$hvLaunch
-        VsmLaunch=$vsmLaunch
-    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding UTF8
+    [pscustomobject]@{Saved=(Get-Date).ToString("s");Regs=$regs;Features=$feat;Hibernate=$hib} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding UTF8
     Write-Host "State snapshot saved to $stateFile" -ForegroundColor Green
 }
 
@@ -109,18 +85,12 @@ function Dis{
     if($lsa -eq 1 -or $lsaPol -eq 1){
         Write-Host "WARNING: Credential Guard looks UEFI-locked. Registry changes alone may not turn it off. See Microsoft's docs on disabling Credential Guard with UEFI lock." -ForegroundColor Red
     }
-    Write-Host "NOTE: this turns off the Windows Hello and KeyGuard scenarios as well." -ForegroundColor Yellow
+    Write-Host "NOTE: Windows Hello and KeyGuard are left enabled so PINs and passkeys keep working." -ForegroundColor Green
 
     $enabled=@()
-    try{
-        foreach($f in $features){
-            $o=Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
-            if($o -and $o.State -eq "Enabled"){$enabled+=$f}
-        }
-    }catch{
-        Write-Host "ERROR: could not read Windows features: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "Stopped before changing anything. No restart needed." -ForegroundColor Yellow
-        return $false
+    foreach($f in $features){
+        $o=Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+        if($o -and $o.State -eq "Enabled"){$enabled+=$f}
     }
     if($enabled.Count -gt 0){Write-Host ("Features that will be disabled: "+($enabled -join ", ")) -ForegroundColor Yellow}
     else{Write-Host "No target Windows features are currently enabled." -ForegroundColor DarkGray}
@@ -128,13 +98,11 @@ function Dis{
     Save-State
     if(-not (Set-Reg $dgp EnableVirtualizationBasedSecurity 0)){$ok=$false}
     if(-not (Set-Reg $dgp HyperVVirtualizationBasedSecurityOptout 1)){$ok=$false}
-    foreach($s in "HypervisorEnforcedCodeIntegrity","WindowsHello","KeyGuard","SystemGuard"){
+    foreach($s in "HypervisorEnforcedCodeIntegrity","SystemGuard"){
         if(-not (Set-Reg "$dgp\Scenarios\$s" Enabled 0)){$ok=$false}
     }
     if(-not (Set-Reg $lsap LsaCfgFlags 0)){$ok=$false}
     reg delete "HKLM\$dgpPolicy" /f 2>&1 | Out-Null
-    if(-not (Set-Reg $dgpPolicy LsaCfgFlags 0)){$ok=$false}
-
     bcdedit /set hypervisorlaunchtype off 2>&1 | Out-Null
     bcdedit /set vsmlaunchtype Off 2>&1 | Out-Null
     bcdedit /set "{current}" hypervisorlaunchtype off 2>&1 | Out-Null
@@ -178,9 +146,7 @@ function Ena{
             }
         }
         if($s.Hibernate){powercfg /h on 2>&1 | Out-Null}
-
         if(Test-Path -LiteralPath $policyBackup){
-            reg delete "HKLM\$dgpPolicy" /f 2>&1 | Out-Null
             reg import $policyBackup 2>&1 | Out-Null
             if($LASTEXITCODE -ne 0){
                 Write-Host "  WARN: failed to import $policyBackup (exit $LASTEXITCODE)" -ForegroundColor DarkYellow
@@ -188,33 +154,15 @@ function Ena{
             }else{
                 Write-Host "Restored DeviceGuard policy registry key." -ForegroundColor Green
             }
-        }else{
-            Remove-Reg $dgpPolicy "LsaCfgFlags" | Out-Null
-        }
-
-        if($s.HypervisorLaunch){
-            bcdedit /set hypervisorlaunchtype $s.HypervisorLaunch 2>&1 | Out-Null
-            bcdedit /set "{current}" hypervisorlaunchtype $s.HypervisorLaunch 2>&1 | Out-Null
-            bcdedit /set "{default}" hypervisorlaunchtype $s.HypervisorLaunch 2>&1 | Out-Null
-        }else{
-            bcdedit /set hypervisorlaunchtype auto 2>&1 | Out-Null
-            bcdedit /set "{current}" hypervisorlaunchtype auto 2>&1 | Out-Null
-            bcdedit /set "{default}" hypervisorlaunchtype auto 2>&1 | Out-Null
-        }
-        if($s.VsmLaunch){
-            bcdedit /set vsmlaunchtype $s.VsmLaunch 2>&1 | Out-Null
-        }else{
-            bcdedit /deletevalue vsmlaunchtype 2>&1 | Out-Null
         }
     }else{
         Write-Host "No saved backup found, turning on Windows defaults instead..." -ForegroundColor Cyan
         if(-not (Set-Reg $dgp EnableVirtualizationBasedSecurity 1)){$allOk=$false}
         if(-not (Remove-Reg $dgp HyperVVirtualizationBasedSecurityOptout)){$allOk=$false}
-        foreach($n in "HypervisorEnforcedCodeIntegrity","WindowsHello","KeyGuard"){
+        foreach($n in "HypervisorEnforcedCodeIntegrity","SystemGuard"){
             if(-not (Set-Reg "$dgp\Scenarios\$n" Enabled 1)){$allOk=$false}
         }
         if(-not (Remove-Reg $lsap LsaCfgFlags)){$allOk=$false}
-        Remove-Reg $dgpPolicy "LsaCfgFlags" | Out-Null
         powercfg /h on 2>&1 | Out-Null
         foreach($f in $features){
             if(Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue){
@@ -226,11 +174,11 @@ function Ena{
                 }
             }
         }
-        bcdedit /set hypervisorlaunchtype auto 2>&1 | Out-Null
-        bcdedit /set "{current}" hypervisorlaunchtype auto 2>&1 | Out-Null
-        bcdedit /set "{default}" hypervisorlaunchtype auto 2>&1 | Out-Null
-        bcdedit /deletevalue vsmlaunchtype 2>&1 | Out-Null
     }
+    bcdedit /set hypervisorlaunchtype auto 2>&1 | Out-Null
+    bcdedit /set "{current}" hypervisorlaunchtype auto 2>&1 | Out-Null
+    bcdedit /set "{default}" hypervisorlaunchtype auto 2>&1 | Out-Null
+    bcdedit /deletevalue vsmlaunchtype 2>&1 | Out-Null
 
     if($s){
         if($allOk){
@@ -246,11 +194,7 @@ function Ena{
 function Chk{
     "Last boot: "+(Get-CimInstance Win32_OperatingSystem).LastBootUpTime
     "Now:       "+(Get-Date)
-    $cs=Get-CimInstance Win32_ComputerSystem
-    $h=$cs.HypervisorPresent
-    $isVm=($cs.Manufacturer -match "VMware|innotek|Oracle|QEMU|Xen|Parallels|Bochs" -or $cs.Model -match "Virtual Machine|VirtualBox|VMware|KVM|Standard PC")
-    $hvBcd=Get-BcdVal "hypervisorlaunchtype"
-    $vsmBcd=Get-BcdVal "vsmlaunchtype"
+    $h=(Get-CimInstance Win32_ComputerSystem).HypervisorPresent
     try{
         $x=Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction Stop
         $vbs=$x.VirtualizationBasedSecurityStatus
@@ -259,24 +203,14 @@ function Chk{
         $vbs="unknown"; $svc="unknown"
         Write-Host "  WARN: could not query Win32_DeviceGuard: $($_.Exception.Message)" -ForegroundColor DarkYellow
     }
-    "HypervisorPresent:       $h"
-    "VBS status:              $vbs"
-    "Services running:        $svc"
-    "BCD hypervisorlaunchtype: $(if($hvBcd){$hvBcd}else{'(not set)'})"
-    "BCD vsmlaunchtype:        $(if($vsmBcd){$vsmBcd}else{'(not set)'})"
-    if($isVm){"Environment:             Virtual Machine ($($cs.Manufacturer) / $($cs.Model))"}
-
+    "HypervisorPresent: $h"
+    "VBS status: $vbs"
+    "Services running: $svc"
     if(-not $h -and $vbs -eq 0){
         Write-Host "READY - hypervisor is off" -ForegroundColor Green
-    }elseif($isVm -and $vbs -eq 0 -and ($hvBcd -eq "Off" -or $hvBcd -eq "off")){
-        Write-Host "VM DETECTED - VBS is off and hypervisorlaunchtype is Off. HypervisorPresent=True reflects the VM host." -ForegroundColor Yellow
     }else{
         Write-Host "NOT READY - hypervisor still loaded (restart needed or something else is forcing it)" -ForegroundColor Red
-        if($hvBcd -match "^auto$" -or -not $hvBcd){
-            Write-Host "BCD hypervisorlaunchtype is still '$hvBcd'. Run Option 1 and restart." -ForegroundColor Yellow
-        }else{
-            Write-Host "Still on after a restart? Common causes: Credential Guard UEFI lock, Group Policy / Intune enforcing VBS, WSL2 / Docker / VMs re-enabling a hypervisor feature." -ForegroundColor Yellow
-        }
+        Write-Host "Still on after a restart? Common causes: Credential Guard UEFI lock, Group Policy / Intune enforcing VBS, WSL2 / Docker / VMs re-enabling a hypervisor feature." -ForegroundColor Yellow
     }
 }
 
@@ -289,14 +223,11 @@ function TpmSb{
     }else{
         "Present: $($t.TpmPresent)  Enabled: $($t.TpmEnabled)  Activated: $($t.TpmActivated)  Ready: $($t.TpmReady)  Owned: $($t.TpmOwned)"
         if(-not $t.TpmReady){
-            if(Ask "TPM is not ready. Attempt to auto-provision and initialize it?"){
-                try{Enable-TpmAutoProvisioning -ErrorAction Stop}catch{}
-                try{Initialize-Tpm -ErrorAction Stop | Out-Null; Write-Host "Initialize-Tpm ran. Restart if it reports a reboot is required." -ForegroundColor Yellow}catch{Write-Host "Initialize-Tpm failed: $($_.Exception.Message)" -ForegroundColor Red}
-                $t=Get-Tpm
-                "Ready now: $($t.TpmReady)"
-            }else{
-                Write-Host "Skipped TPM initialization." -ForegroundColor DarkGray
-            }
+            Write-Host "TPM not ready, trying to provision..." -ForegroundColor Yellow
+            try{Enable-TpmAutoProvisioning -ErrorAction Stop}catch{}
+            try{Initialize-Tpm -ErrorAction Stop | Out-Null; Write-Host "Initialize-Tpm ran. Restart if it reports a reboot is required." -ForegroundColor Yellow}catch{Write-Host "Initialize-Tpm failed: $($_.Exception.Message)" -ForegroundColor Red}
+            $t=Get-Tpm
+            "Ready now: $($t.TpmReady)"
         }else{Write-Host "TPM OK" -ForegroundColor Green}
         $v=Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
         if($v){"Spec version: "+$v.SpecVersion}
@@ -342,17 +273,11 @@ function DiskChk{
     }else{Write-Host "Cancelled."}
 }
 
-function Update-Banner{
+function Banner{
     $h="?";$tp="?";$sb="?"
     try{$h=if((Get-CimInstance Win32_ComputerSystem).HypervisorPresent){"ON"}else{"OFF"}}catch{}
     try{$t=Get-Tpm -ErrorAction Stop; $tp=if($t.TpmPresent -and $t.TpmReady){"Ready"}elseif($t.TpmPresent){"Present, not ready"}else{"Not found"}}catch{$tp="Not found"}
     try{$sb=if(Confirm-SecureBootUEFI -ErrorAction Stop){"ON"}else{"OFF"}}catch{$sb="Unsupported (Legacy/CSM)"}
-    $script:cachedBanner=@{H=$h;TP=$tp;SB=$sb}
-}
-
-function Show-Banner{
-    if(-not $script:cachedBanner){Update-Banner}
-    $h=$script:cachedBanner.H; $tp=$script:cachedBanner.TP; $sb=$script:cachedBanner.SB
     $hc=if($h -eq "OFF"){"Green"}else{"Yellow"}
     $tc=if($tp -eq "Ready"){"Green"}elseif($tp -eq "Not found"){"Red"}else{"Yellow"}
     $sc=if($sb -eq "ON"){"Green"}elseif($sb -eq "OFF"){"Red"}else{"Yellow"}
@@ -383,7 +308,7 @@ function Help{
     Write-Host " - Option 1 saves your current settings to $bk first. Option 2 restores them."
     Write-Host " - Option 1 turns off Memory Integrity, Credential Guard, Hyper-V, WSL2,"
     Write-Host "   Windows Sandbox, hibernation and Fast Startup. Docker Desktop (WSL2) will stop working."
-    Write-Host " - Option 1 turns off the Windows Hello and KeyGuard scenarios."
+    Write-Host " - Windows Hello and KeyGuard are left untouched so PINs and passkeys keep working."
     Write-Host " - Turning VBS off lowers Windows' built-in protections."
     Write-Host " - Always restart after 1 or 2. Nothing takes effect until you do."
     Write-Host " - If your PC is managed by work/school (Group Policy / Intune), they may turn VBS back on."
@@ -400,16 +325,11 @@ function Help{
     Write-Host ""
 }
 
-if(-not (Test-Admin)){
-    Write-Host "This tool needs administrator rights. Nothing was changed." -ForegroundColor Red
-    Write-Host "Run VBS-Toggle.bat and click Yes on the UAC prompt, or paste this into PowerShell opened with 'Run as administrator'." -ForegroundColor Yellow
-}else{
-Update-Banner
 $c=""
 while($c -ne "8"){
     Clear-Host
     Write-Host "===== VBS / Hypervisor Toggle v$ver =====" -ForegroundColor Cyan
-    Show-Banner
+    Banner
     Write-Host ""
     Write-Host "1) Disable all" -ForegroundColor White
     Write-Host "   Backs up your settings, then turns off VBS, Memory Integrity, Credential Guard, Hyper-V. Needs restart." -ForegroundColor DarkGray
@@ -418,7 +338,7 @@ while($c -ne "8"){
     Write-Host "3) Check VBS/hypervisor status" -ForegroundColor White
     Write-Host "   Run after a restart. Green READY = hypervisor is off." -ForegroundColor DarkGray
     Write-Host "4) TPM / Secure Boot status" -ForegroundColor White
-    Write-Host "   Shows both and asks before provisioning the TPM if it's off/not ready." -ForegroundColor DarkGray
+    Write-Host "   Shows both and tries to provision the TPM if it's off/not ready." -ForegroundColor DarkGray
     Write-Host "5) Check disk is GPT / boot mode (optional)" -ForegroundColor White
     Write-Host "   Only needed if Secure Boot is unsupported. Asks before doing anything." -ForegroundColor DarkGray
     Write-Host "6) Reboot into UEFI firmware setup" -ForegroundColor White
@@ -433,7 +353,6 @@ while($c -ne "8"){
         if(Ask "Disable VBS/hypervisor and related features?"){
             Start-Log
             try{ $ok=Dis } finally{ Stop-Log }
-            Update-Banner
             if($ok){Write-Host "Disabled. Pick 7 to restart, then open this again and pick 3." -ForegroundColor Yellow}
             else{Write-Host "Finished with warnings - check the messages above." -ForegroundColor Yellow}
         }else{Write-Host "Cancelled."}
@@ -442,14 +361,13 @@ while($c -ne "8"){
         if(Ask "Restore VBS/hypervisor protections?"){
             Start-Log
             try{ $ok=Ena } finally{ Stop-Log }
-            Update-Banner
             if($ok){Write-Host "Restored. Restart to apply." -ForegroundColor Yellow}
             else{Write-Host "Finished with warnings - check the messages above." -ForegroundColor Yellow}
         }else{Write-Host "Cancelled."}
     }
     "3"{Chk}
-    "4"{TpmSb;Update-Banner}
-    "5"{DiskChk;Update-Banner}
+    "4"{TpmSb}
+    "5"{DiskChk}
     "6"{if(Ask "Reboot into UEFI setup now? Save your work first."){Write-Host "Rebooting into UEFI setup..." -ForegroundColor Yellow; shutdown /r /fw /t 3}}
     "7"{if(Ask "Restart now? Save your work first."){Restart-Computer -Force}}
     "8"{}
@@ -458,5 +376,4 @@ while($c -ne "8"){
     default{Write-Host "Invalid choice." -ForegroundColor Red}
     }
     if($c -ne "8"){Read-Host "Press Enter to continue" | Out-Null}
-}
 }
