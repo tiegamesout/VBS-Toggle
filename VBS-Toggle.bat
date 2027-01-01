@@ -287,6 +287,23 @@ function Banner{
     Write-Host "  |  Secure Boot: " -NoNewline -ForegroundColor White; Write-Host "$sb" -ForegroundColor $sc
 }
 
+function CpuVirt{
+    if((Get-CimInstance Win32_ComputerSystem).HypervisorPresent){
+        Write-Host "A hypervisor is running, so the firmware setting can't be read reliably. Run 1, then 7, then try again (inside a VM this will not change)." -ForegroundColor Yellow
+        return
+    }
+    $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1
+    if(-not $cpu.VirtualizationFirmwareEnabled){
+        Write-Host "CPU virtualization is already OFF." -ForegroundColor Green
+        return
+    }
+    Write-Host "CPU virtualization is ON. In UEFI setup, set this to Disabled:" -ForegroundColor Yellow
+    Write-Host "  Intel: 'Intel Virtualization Technology' or 'VT-x'"
+    Write-Host "  AMD:   'SVM Mode'"
+    Write-Host "Have your BitLocker recovery key handy in case it's requested." -ForegroundColor Red
+    if(Ask "Reboot into UEFI setup now? Save your work first."){shutdown /r /fw /t 3}
+}
+
 function Help{
     Write-Host ""
     Write-Host "===== HOW TO USE THIS TOOL =====" -ForegroundColor Cyan
@@ -346,6 +363,7 @@ while($c -ne "8"){
     Write-Host "7) Restart now" -ForegroundColor White
     Write-Host "   Needed after 1 or 2 for changes to apply." -ForegroundColor DarkGray
     Write-Host "8) Exit" -ForegroundColor White
+    Write-Host "C) Turn off CPU virtualization (guided, via UEFI)" -ForegroundColor White
     Write-Host "H) Help - what order to do things in" -ForegroundColor Yellow
     $c=Read-Host "Select"
     switch($c){
@@ -371,6 +389,7 @@ while($c -ne "8"){
     "6"{if(Ask "Reboot into UEFI setup now? Save your work first."){Write-Host "Rebooting into UEFI setup..." -ForegroundColor Yellow; shutdown /r /fw /t 3}}
     "7"{if(Ask "Restart now? Save your work first."){Restart-Computer -Force}}
     "8"{}
+    "c"{CpuVirt}
     "h"{Help}
     "?"{Help}
     default{Write-Host "Invalid choice." -ForegroundColor Red}
