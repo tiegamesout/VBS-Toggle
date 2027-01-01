@@ -42,6 +42,7 @@ The top of the menu displays a cached, color-coded status banner for **Hyperviso
 | **6** | **Reboot into UEFI firmware setup** | Reboots directly into your BIOS/UEFI setup screen (`shutdown /r /fw /t 3`) where TPM and Secure Boot are toggled. |
 | **7** | **Restart now** | Restarts the PC immediately (`Restart-Computer -Force`) so changes from option 1 or 2 take effect. |
 | **8** | **Exit** | Closes the menu. |
+| **C** | **Turn off CPU virtualization (guided)** | Checks whether Intel VT-x / AMD SVM is on, shows which setting to disable, and asks before rebooting into UEFI setup. It does **not** change the BIOS itself. |
 | **H / ?** | **Help** | Displays the in-tool guide, recommended step order, and color legend. |
 
 ---
@@ -156,6 +157,7 @@ This tool supports both **Windows 10** and **Windows 11** (including recent buil
 
 - **TPM and Secure Boot live in motherboard firmware.** Windows cannot toggle them directly—this tool can only inspect them, attempt TPM provisioning (after asking), and reboot you into UEFI setup.
 - **Hypervisor-dependent tools will stop working after option 1.** WSL2, Docker Desktop (WSL2 backend), Hyper-V VMs, and Windows Sandbox require the hypervisor. Option 2 re-enables them.
+- **CPU virtualization (option C) is a firmware setting.** With it off, WSL2, Hyper-V, Android emulators and most VMware / VirtualBox VMs won't run. Option 2 does not turn it back on, so re-enable it in UEFI yourself. Have your BitLocker recovery key handy. If a hypervisor is running, run option 1 and restart first.
 - **Credential Guard with UEFI lock** cannot be turned off by registry changes alone. The tool checks both `Control\Lsa` and `Policies\Microsoft\Windows\DeviceGuard` for `LsaCfgFlags = 1` and warns you if detected.
 - **Work or school PCs** managed by Group Policy or Intune may re-enable VBS automatically after reboot or policy refresh.
 - **Option 5 (`mbr2gpt /convert`) modifies your boot disk.** BitLocker must be fully decrypted first (the tool checks this automatically). Back up your data first. After converting from MBR to GPT, you **must** switch your firmware to UEFI mode or Windows will not boot. The script requires you to type `CONVERT` explicitly before proceeding.
@@ -184,6 +186,11 @@ This tool supports both **Windows 10** and **Windows 11** (including recent buil
 ---
 
 ## Changelog
+
+### Unreleased
+
+**Added**
+- Option **C**: guided way to turn off CPU virtualization (VT-x / SVM) through UEFI setup
 
 ### v1.4.5 — 2026-12-20
 
